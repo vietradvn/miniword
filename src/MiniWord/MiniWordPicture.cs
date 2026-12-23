@@ -39,6 +39,13 @@ namespace MiniSoftware
         public long HorizontalPositionOffset { get; set; } = 0;
         public long VerticalPositionOffset { get; set; } = 0;
 
+        /// <summary>
+        /// Chỉ có tác dụng với <see cref="MiniWordPictureWrappingType.Anchor"/>: căn giữa hình theo chiều ngang của vùng chữ
+        /// của đoạn chứa thẻ (ô bảng hoặc cột của section, trừ thụt lề). Khi bật thì bỏ qua
+        /// <see cref="HorizontalPositionOffset"/>. Mặc định tắt: hình neo ở vị trí cũ.
+        /// </summary>
+        public bool CenterHorizontally { get; set; } = false;
+
         public string Path { get; set; }
 
         public string Extension

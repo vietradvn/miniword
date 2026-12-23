@@ -38,13 +38,21 @@ namespace MiniSoftware
                 ms.Position = 0;
                 using (var docx = WordprocessingDocument.Open(ms, true))
                 {
-                    var hc = docx.MainDocumentPart.HeaderParts.Count();
-                    var fc = docx.MainDocumentPart.FooterParts.Count();
+                    var mainPart = docx.MainDocumentPart;
+                    var hc = mainPart.HeaderParts.Count();
+                    var fc = mainPart.FooterParts.Count();
                     for (int i = 0; i < hc; i++)
-                        docx.MainDocumentPart.HeaderParts.ElementAt(i).Header.Generate(docx, value);
+                    {
+                        var headerPart = mainPart.HeaderParts.ElementAt(i);
+                        headerPart.Header.Generate(docx, headerPart, value);
+                    }
                     for (int i = 0; i < fc; i++)
-                        docx.MainDocumentPart.FooterParts.ElementAt(i).Footer.Generate(docx, value);
-                    docx.MainDocumentPart.Document.Body.Generate(docx, value);
+                    {
+                        var footerPart = mainPart.FooterParts.ElementAt(i);
+                        footerPart.Footer.Generate(docx, footerPart, value);
+                    }
+                    mainPart.Document.Body.Generate(docx, mainPart, value);
+                    FinishPictureAnchors(mainPart);
                     docx.Save();
                 }
 
@@ -55,7 +63,9 @@ namespace MiniSoftware
         }
 
 
-        private static void Generate(this OpenXmlElement xmlElement, WordprocessingDocument docx,
+        /// <param name="owner">Phần chứa <paramref name="xmlElement"/> (thân, một đầu trang, một chân trang). Ảnh phải có quan
+        /// hệ từ chính phần này. Truyền xuống tường minh vì hàng bảng lặp được điền khi còn tách khỏi tài liệu.</param>
+        private static void Generate(this OpenXmlElement xmlElement, WordprocessingDocument docx, OpenXmlPart owner,
             Dictionary<string, object> tags)
         {
             // avoid {{tag}} like <t>{</t><t>{</t> 
@@ -64,7 +74,7 @@ namespace MiniSoftware
             AvoidSplitTagText(xmlElement);
 
             // @foreach循环体
-            ReplaceForeachStatements(xmlElement, docx, tags);
+            ReplaceForeachStatements(xmlElement, docx, owner, tags);
 
             //Tables
             // 忽略table中没有占位符“{{}}”的表格
@@ -72,13 +82,13 @@ namespace MiniSoftware
             {
                 foreach (var table in tables)
                 {
-                    GenerateTable(table, docx, tags);
+                    GenerateTable(table, docx, owner, tags);
                 }
             }
 
             ReplaceIfStatements(xmlElement, tags);
 
-            ReplaceText(xmlElement, docx, tags);
+            ReplaceText(xmlElement, docx, owner, tags);
         }
 
         /// <summary>
@@ -88,7 +98,8 @@ namespace MiniSoftware
         /// <param name="docx"></param>
         /// <param name="tags"></param>
         /// <exception cref="NotSupportedException"></exception>
-        private static void GenerateTable(Table table, WordprocessingDocument docx, Dictionary<string, object> tags)
+        private static void GenerateTable(Table table, WordprocessingDocument docx, OpenXmlPart owner,
+            Dictionary<string, object> tags)
         {
             var trs = table.Descendants<TableRow>().ToArray(); // remember toarray or system will loop OOM;
 
@@ -186,7 +197,7 @@ namespace MiniSoftware
                             // These tags are markers, not data placeholders
                             RemoveTableTags(newTr, listLevelKey);
 
-                            ReplaceText(newTr, docx, tags: dic);
+                            ReplaceText(newTr, docx, owner, tags: dic);
                             //Fix #47 The table should be inserted at the template tag position instead of the last row
                             if (table.Contains(tr))
                             {
@@ -217,7 +228,7 @@ namespace MiniSoftware
                         // Remove {{TableStart:key}} and {{TableEnd:key}} tags
                         RemoveTableTags(tr, listLevelKey);
 
-                        ReplaceText(tr, docx, tags: dic);
+                        ReplaceText(tr, docx, owner, tags: dic);
                     }
                 }
                 else
@@ -228,7 +239,7 @@ namespace MiniSoftware
                     var matchTxtProp = new Regex(@"(?<=\{\{)[^{}]*?(?=\}\})").Match(innerText);
                     if (!matchTxtProp.Success) continue;
 
-                    ReplaceText(tr, docx, tags);
+                    ReplaceText(tr, docx, owner, tags);
                 }
             }
         }
@@ -608,7 +619,8 @@ namespace MiniSoftware
         /// <param name="p"></param>
         /// <param name="docx"></param>
         /// <param name="tags"></param>
-        private static void ReplaceText(Paragraph p, WordprocessingDocument docx, Dictionary<string, object> tags)
+        private static void ReplaceText(Paragraph p, WordprocessingDocument docx, OpenXmlPart owner,
+            Dictionary<string, object> tags)
         {
             // Hàng đợi chứ không phải mảng chụp sẵn: tách thẻ ra run riêng (IsolatePlaceholder) sinh run
             // mới chứa phần chữ sau thẻ — run đó phải được thay thẻ tiếp như mọi run khác.
@@ -762,18 +774,17 @@ namespace MiniSoftware
                                     if (pic.Path != null) l_Data = File.ReadAllBytes(pic.Path);
                                     if (pic.Bytes != null) l_Data = pic.Bytes;
 
-                                    var mainPart = docx.MainDocumentPart;
-                                    var imagePart = mainPart.AddImagePart(pic.GetImagePartType);
+                                    var imagePart = AddImagePart(owner, pic.GetImagePartType);
                                     using (var stream = new MemoryStream(l_Data))
                                     {
                                         imagePart.FeedData(stream);
                                         if (pic.WrappingType == MiniWordPictureWrappingType.Anchor)
                                         {
-                                            AddPictureAnchor(run, mainPart.GetIdOfPart(imagePart), pic);
+                                            AddPictureAnchor(run, owner.GetIdOfPart(imagePart), pic);
                                         }
                                         else
                                         {
-                                            AddPicture(run, mainPart.GetIdOfPart(imagePart), pic);
+                                            AddPicture(run, owner.GetIdOfPart(imagePart), pic);
                                         }
                                         // 每个图片不换行
                                         run.Append(new Text(" "));
@@ -795,19 +806,17 @@ namespace MiniSoftware
                                     l_Data = pic.Bytes;
                                 }
 
-                                var mainPart = docx.MainDocumentPart;
-
-                                var imagePart = mainPart.AddImagePart(pic.GetImagePartType);
+                                var imagePart = AddImagePart(owner, pic.GetImagePartType);
                                 using (var stream = new MemoryStream(l_Data))
                                 {
                                     imagePart.FeedData(stream);
                                     if (pic.WrappingType == MiniWordPictureWrappingType.Anchor)
                                     {
-                                        AddPictureAnchor(run, mainPart.GetIdOfPart(imagePart), pic);
+                                        AddPictureAnchor(run, owner.GetIdOfPart(imagePart), pic);
                                     }
                                     else
                                     {
-                                        AddPicture(run, mainPart.GetIdOfPart(imagePart), pic);
+                                        AddPicture(run, owner.GetIdOfPart(imagePart), pic);
                                     }
                                     
                                 }
@@ -944,13 +953,13 @@ namespace MiniSoftware
             return shell;
         }
 
-        private static void ReplaceText(OpenXmlElement xmlElement, WordprocessingDocument docx,
+        private static void ReplaceText(OpenXmlElement xmlElement, WordprocessingDocument docx, OpenXmlPart owner,
             Dictionary<string, object> tags)
         {
             var paragraphs = xmlElement.Descendants<Paragraph>().ToArray();
             foreach (var p in paragraphs)
             {
-                ReplaceText(p, docx, tags);
+                ReplaceText(p, docx, owner, tags);
             }
         }
 
@@ -959,7 +968,7 @@ namespace MiniSoftware
         /// </summary>
         /// <param name="xmlElement"></param>
         private static void ReplaceForeachStatements(OpenXmlElement xmlElement, WordprocessingDocument docx,
-            Dictionary<string, object> data)
+            OpenXmlPart owner, Dictionary<string, object> data)
         {
             // 1. 先获取Foreach的元素
             var beginKey = "@foreach";
@@ -1015,10 +1024,10 @@ namespace MiniSoftware
                         foreach (var ele in loopEles)
                         {
                             if (ele is Table table)
-                                GenerateTable(table, docx, foreachDataDict);
+                                GenerateTable(table, docx, owner, foreachDataDict);
                             else if (ele is Paragraph p)
                             {
-                                ReplaceText(p, docx, foreachDataDict);
+                                ReplaceText(p, docx, owner, foreachDataDict);
                             }
                         }
 
@@ -1651,7 +1660,8 @@ namespace MiniSoftware
 
 
             DW.DocProperties docProperties13 = new DW.DocProperties()
-                { Id = (UInt32Value)774829591U, Name = $"Picture {Guid.NewGuid().ToString()}" };
+                // Mã và tên tạm: FinishPictureAnchors đặt lại khi mọi thẻ đã điền xong.
+                { Id = (UInt32Value)0U, Name = PendingAnchorName + (pic.CenterHorizontally ? "C" : "N") };
 
             DW.NonVisualGraphicFrameDrawingProperties nonVisualGraphicFrameDrawingProperties13 =
                 new DW.NonVisualGraphicFrameDrawingProperties();
